@@ -212,7 +212,7 @@ npm test
 cd ..\frontend
 npm test
 ```
-✅ Backend: `pass 21`, `fail 0`. Frontend: `Tests  20 passed`.
+✅ Backend: `pass 23`, `fail 0`. Frontend: `Tests  20 passed`.
 (The first backend run downloads a test copy of MongoDB, which takes a minute or two. It never touches your real data.)
 
 ---

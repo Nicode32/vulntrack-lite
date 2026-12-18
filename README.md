@@ -77,7 +77,7 @@ vulntrack-lite/
 │   │   ├── middleware/            Validation rules, 404 + central error handler
 │   │   ├── controllers/           What each endpoint does
 │   │   └── routes/findings.js     URL → validation → controller
-│   └── tests/findings.test.js     21 API tests
+│   └── tests/findings.test.js     23 API tests
 ├── frontend/
 │   └── src/
 │       ├── api/findings.js        Every backend call; turns failures into ApiError
@@ -171,7 +171,7 @@ Production build of the frontend: `cd frontend && npm run build` (output in `fro
 ## Testing
 
 ```bash
-cd backend  && npm test    # 21 tests: every endpoint, validation, filters, summary, error cases
+cd backend  && npm test    # 23 tests: every endpoint, validation, filters, summary, error cases
 cd frontend && npm test    # 20 tests: form validation, API client errors, main user flows
 ```
 
@@ -181,7 +181,7 @@ What is covered:
 
 - **API responses**: status codes and body shape for every endpoint, including 400/404 paths.
 - **Database operations**: after create/update/delete, the tests read MongoDB directly to confirm the change really happened (or, for invalid updates, did *not* happen).
-- **Security-relevant cases**: clients cannot set `_id`/`createdAt` or unknown fields; regex characters in search are treated as text; malformed JSON returns 400 instead of 500.
+- **Security-relevant cases**: clients cannot set `_id`/`createdAt` or unknown fields; regex characters in search are treated as text; malformed JSON returns 400 and oversized bodies return 413 instead of 500.
 - **UI flows**: create, mark fixed, edit, delete with confirmation (and cancelling it), filtering, empty state, server-down banner with retry, server validation errors shown on the right field.
 
 Manual end-to-end check (done in a real browser against local MongoDB): create → counts go up and form clears → mark fixed → open count goes down → delete with confirm → finding is gone. No console errors or failed requests.
@@ -193,6 +193,7 @@ Manual end-to-end check (done in a real browser against local MongoDB): create �
 | "Newest first" order was sometimes wrong | API test created 3 findings quickly; two had the same `createdAt` millisecond and came back in random order | Sort by `{ createdAt: -1, _id: -1 }`: MongoDB ids increase over time, so they break ties |
 | A search like `a(b` would crash the query, and `.*` would match everything | Writing the search endpoint test for special characters | User text is escaped before being turned into a regular expression |
 | Fast typing in search could show results for an *old* search term | Reasoning about out-of-order responses | Debounced search (300 ms) + the hook ignores any reply that isn't from the latest request |
+| A request body over 100 KB returned **500** instead of **413 Payload Too Large** | Checking a Code0 review suggestion about body size (see below) | The error handler now keeps any 4xx status an error already carries; specific handlers run first so their messages are kept |
 | Jest tests could not connect to MongoDB (`Missing required sub-document 'driver'`) | First backend test run | The same code worked outside Jest, so the problem was Jest's sandbox. Switched to Node's built-in test runner (no sandbox, one dependency fewer) |
 
 ## Screenshots
@@ -210,33 +211,44 @@ Manual end-to-end check (done in a real browser against local MongoDB): create �
 - **Last write wins**: if two people edit the same finding at once, the later save overwrites the earlier one silently.
 - **Allowed values are defined twice**: severities and statuses live in `backend/src/models/Finding.js` and `frontend/src/constants.js` and must be kept in sync by hand.
 - **Search is a simple case-insensitive "contains"** on title and asset (no description search, no fuzzy matching, and it can't use an index on very large collections).
+- **No rate limiting**: a client can send unlimited requests (e.g. create thousands of findings). A real deployment would add something like `express-rate-limit`. Request bodies are capped at 100 KB.
 - **Delete is permanent**: there is no undo or audit history of who changed what.
 - The frontend is only served by the Vite dev server or as static files from `npm run build`; there is no production deployment config.
 
 ## AI development experience (Code0)
 
-> **TODO (Niharika): fill this section in from your own Code0 sessions before submitting.**
-> The email asks for 3–5 *real* activities: what you asked Code0, how it helped, what **you** checked yourself, and the outcome. Don't submit the placeholders below. Replace each one with what actually happened.
+I used the **Code0** VS Code extension (via OpenRouter) as an assistant for understanding, testing and reviewing the code. My rule was: **never accept an answer without checking it** against the code, the tests or the running app. Several Code0 answers turned out to be partly wrong, and checking them led to a real bug fix. I also used Claude Code during development (project setup, the initial implementation and cross-checking suggestions), and I reviewed and tested that code in the same way.
 
-<!--
-Template for each activity (delete this comment when done):
+### 1. Understanding the request flow
+- **Asked Code0:** how a `POST /api/findings` request travels from the route to the database, and what happens when validation fails or the database throws.
+- **How it helped:** it read the route, validation, controller, model and error-handler files and explained the chain `express.json()` → `createRules` → `checkResult` → `createFinding` → `Finding.create()`, including that the controller never runs when validation fails.
+- **What I verified:** I sent an invalid request (`{"title":""}`) and got exactly the predicted `400 Validation failed` with errors for title, severity and affectedAsset. One detail was wrong: Code0 gave "duplicate key" as an example database error, but `Finding.js` has no unique fields, so that can't happen here (a lost connection, which returns a 500, is the realistic case).
+- **Outcome:** a clear picture of the request lifecycle and of why there are two validation layers (express-validator, then the Mongoose schema).
 
-### 1. <Short name, e.g. "Understanding the request flow">
-- **What I asked Code0:** …
-- **How it helped:** …
-- **What I verified myself:** … (e.g. ran `npm test`, tried it in the browser, read the Express docs)
-- **Outcome:** …
+### 2. Writing a missing test
+- **Asked Code0:** to add a test that a `PUT` with a description over 2000 characters returns 400 and leaves the database unchanged.
+- **How it helped:** it read the existing test file and added a test in the same style (Supertest + `node:assert`, reusing the shared fixture), checking both the response and the stored document.
+- **What I verified:** I reviewed the diff and ran `npm test`: 22/22 passing.
+- **Outcome:** the update endpoint's description limit is now covered (before, only the title limit was tested).
 
-Ideas for good activities in this codebase:
-- Ask Code0 to explain how a request travels route → validation → controller → error handler, then verify by sending a bad request and watching which part answers.
-- Ask Code0 to review validateFinding.js for missing edge cases; verify any suggestion with a new test.
-- Ask Code0 to generate an extra test (e.g. PUT with an over-long description); run it and check it fails before/passes after.
-- Ask Code0 why the list is sorted by { createdAt: -1, _id: -1 } and whether that is reliable; check against the MongoDB ObjectId docs.
-- Ask Code0 to refactor or explain the "ignore stale replies" logic in useFindings.js; verify with the App tests.
--->
+### 3. Code review → finding and fixing a real bug
+- **Asked Code0:** to review `validateFinding.js` and `findingController.js` for missing edge cases and security problems.
+- **What I rejected:**
+  - Its main recommendation, "this probably runs on Express 4, so wrap every controller in try/catch", was **wrong**: `package.json` and the installed package are Express 5.3, which forwards errors from async handlers automatically.
+  - Its ReDoS warning was also wrong: `escapeRegex` turns the search into plain text, so there's nothing to backtrack on.
+  - XSS is already handled, because React escapes text.
+  - Extra field whitelists, 409 for duplicates, i18n and ETags weren't needed or were out of scope. Rate limiting was a fair point and is now listed under Known limitations.
+- **What it uncovered:** its point about large request bodies made me test a 200 KB request. The server answered **500 "Something went wrong"** instead of **413**. That's a real bug: the error handler sent every unknown error to the generic 500 branch.
+- **The fix:** I asked Code0 to keep existing 4xx statuses in the error handler and add a test. Its **first attempt broke the existing invalid-JSON test**: body-parser's parse error is also a 4xx, so the new check caught it first and lost the custom message. The test suite caught the regression, and the checks were reordered so the specific errors are handled first.
+- **What I verified:** 23/23 tests pass. Against the running server, a 200 KB body now returns `413` and invalid JSON still returns `400 Request body is not valid JSON`.
 
-### 1. …
+### 4. Understanding the stale-response guard in the frontend
+- **Asked Code0:** what problem `latestLoad` in `frontend/src/hooks/useFindings.js` solves.
+- **How it helped:** it explained the race condition: when filters change quickly, an older, slower request can finish after a newer one and overwrite the list with stale results. It also pointed out that the guard stops an old request from turning off the loading indicator while a newer one is still running.
+- **What I verified:** the explanation matches the code. Code0 claimed the race is covered by `frontend/src/hooks/useFindings.test.js`, but **that file doesn't exist**, so nothing tests this race directly. In practice the risk is also reduced by the 300 ms search debounce in `FilterBar`.
+- **Outcome:** I can explain why the guard exists, and a dedicated test for it is a known gap.
 
-### 2. …
-
-### 3. …
+### What I learned about working with an AI assistant
+- Code0 was most useful for **reading code and explaining how it fits together**, and for **writing small, focused tests** in the existing style.
+- It **stated guesses as facts**: the Express version, a test file that doesn't exist, "duplicate key" errors. Every one of these was caught by checking `package.json`, the file tree or the running server.
+- **Good tests made the AI safer to use**: its first error-handler fix looked reasonable but broke existing behaviour, and the suite caught it immediately.
