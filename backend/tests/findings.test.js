@@ -96,6 +96,13 @@ describe('POST /api/findings', () => {
     assert.equal(res.status, 400);
     assert.equal(res.body.message, 'Request body is not valid JSON');
   });
+
+  it('returns 413 when the request body is too large', async () => {
+    const res = await request(app).post('/api/findings')
+      .set('Content-Type', 'application/json')
+      .send({ description: 'x'.repeat(200_000) });
+    assert.equal(res.status, 413);
+  });
 });
 
 describe('GET /api/findings', () => {
@@ -210,6 +217,14 @@ describe('GET / PUT / DELETE /api/findings/:id', () => {
     const inDb = await Finding.findById(id);
     assert.equal(inDb.title, valid.title);
     assert.equal(inDb.status, 'Open');
+  });
+
+  it('rejects a description longer than 2000 characters and leaves the finding unchanged', async () => {
+    const res = await request(app).put(`/api/findings/${id}`).send({ description: 'a'.repeat(2001) });
+    assert.equal(res.status, 400);
+
+    const inDb = await Finding.findById(id);
+    assert.equal(inDb.description, valid.description);
   });
 
   it('deletes a finding', async () => {
