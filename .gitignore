@@ -1,0 +1,22 @@
+# Installed packages (huge, anyone can re-create them with "npm install")
+node_modules/
+
+# Secret settings (passwords, database links) - never upload these
+.env
+.env.local
+
+# Build output from Vite
+dist/
+
+# Test coverage reports
+coverage/
+
+# Logs
+*.log
+npm-debug.log*
+
+# Editor and OS junk files
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db
